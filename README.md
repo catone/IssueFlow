@@ -63,7 +63,12 @@ The Claude call is the only thing that leaves your machine, only when you run th
 ## Getting started
 
 1. **[Download the latest DMG](https://github.com/catone/IssueFlow/releases/latest)**, open it, and drag **IssueFlow** to your Applications folder.
-2. The app is **not code‑signed**, so on first launch macOS will block it. **Right‑click the app → Open → Open** (you only do this once). After that it launches normally and can live in your Dock and Launchpad.
+2. The app is ad‑hoc signed but **not notarized** by Apple (that needs a paid Developer account), so macOS blocks it on first launch. Do **one** of these, once:
+   - **Right‑click** IssueFlow in Applications → **Open** → **Open**; or
+   - try to open it, then go to **System Settings → Privacy & Security** and click **Open Anyway**; or
+   - run this in Terminal: `xattr -dr com.apple.quarantine "/Applications/IssueFlow.app"`
+
+   After that it opens normally and can live in your Dock and Launchpad. (If you ever see *"IssueFlow is damaged"*, that's a quarantined download of an older build — the Terminal command above clears it.)
 3. On first run, IssueFlow walks you through granting **Microphone** and **Screen Recording** permission. Screen Recording needs a one‑time manual toggle in System Settings (Apple removed the automatic prompt in recent macOS) and a restart — the app guides you.
 4. Open the **Linear ticket** settings in the right‑hand panel and paste your **Anthropic API key** (from [console.anthropic.com](https://console.anthropic.com)). Recording works without it; drafting tickets needs it.
 
