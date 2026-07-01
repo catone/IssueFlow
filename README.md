@@ -63,12 +63,17 @@ The Claude call is the only thing that leaves your machine, only when you run th
 ## Getting started
 
 1. **[Download the latest DMG](https://github.com/catone/IssueFlow/releases/latest)**, open it, and drag **IssueFlow** to your Applications folder.
-2. The app is ad‑hoc signed but **not notarized** by Apple (that needs a paid Developer account), so macOS blocks it on first launch. Do **one** of these, once:
-   - **Right‑click** IssueFlow in Applications → **Open** → **Open**; or
-   - try to open it, then go to **System Settings → Privacy & Security** and click **Open Anyway**; or
-   - run this in Terminal: `xattr -dr com.apple.quarantine "/Applications/IssueFlow.app"`
+2. The app is ad‑hoc signed but **not notarized** by Apple (that needs a paid Developer account), so macOS blocks it on first launch with *"Apple could not verify…"*. Allow it **once**, either way:
+   - **Terminal (works on every macOS version):**
+     ```
+     xattr -dr com.apple.quarantine "/Applications/IssueFlow.app"
+     ```
+     then double‑click IssueFlow.
+   - **Or via Settings:** try to open it, click **Done**, then go to **System Settings → Privacy & Security**, scroll to *"IssueFlow was blocked…"* and click **Open Anyway**.
 
-   After that it opens normally and can live in your Dock and Launchpad. (If you ever see *"IssueFlow is damaged"*, that's a quarantined download of an older build — the Terminal command above clears it.)
+   After that it opens normally and can live in your Dock and Launchpad.
+
+   > On **macOS 15 (Sequoia) and later, right‑click → Open no longer bypasses this** — use one of the two methods above. (An older *"IssueFlow is damaged"* message means a quarantined download of a pre‑1.0 build; the Terminal command clears that too.)
 3. On first run, IssueFlow walks you through granting **Microphone** and **Screen Recording** permission. Screen Recording needs a one‑time manual toggle in System Settings (Apple removed the automatic prompt in recent macOS) and a restart — the app guides you.
 4. Open the **Linear ticket** settings in the right‑hand panel and paste your **Anthropic API key** (from [console.anthropic.com](https://console.anthropic.com)). Recording works without it; drafting tickets needs it.
 
