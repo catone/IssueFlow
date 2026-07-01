@@ -26,17 +26,10 @@ class LibraryStore {
   // missing thumbnails/durations are generated in the background and reported
   // through `onMeta({ path, durationSeconds, thumbnailDataUrl })`.
   async list(folder, onMeta) {
-    let names;
-    try {
-      names = await fs.readdir(folder);
-    } catch {
-      return []; // folder does not exist yet
-    }
+    const found = await this._collectVideos(folder);
 
     const entries = [];
-    for (const name of names) {
-      if (!VIDEO_EXT.has(path.extname(name).toLowerCase())) continue;
-      const filePath = path.join(folder, name);
+    for (const { filePath, name } of found) {
       let stat;
       try { stat = await fs.stat(filePath); } catch { continue; }
       if (!stat.isFile() || stat.size === 0) continue;
@@ -62,6 +55,29 @@ class LibraryStore {
 
     entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
     return entries;
+  }
+
+  // Videos in `folder` plus its immediate subfolders (each generated ticket
+  // gets its own subfolder with the recording moved inside it).
+  async _collectVideos(folder) {
+    let dirents;
+    try { dirents = await fs.readdir(folder, { withFileTypes: true }); }
+    catch { return []; } // folder does not exist yet
+
+    const out = [];
+    const isVideo = (n) => VIDEO_EXT.has(path.extname(n).toLowerCase());
+    for (const d of dirents) {
+      if (d.isFile() && isVideo(d.name)) {
+        out.push({ filePath: path.join(folder, d.name), name: d.name });
+      } else if (d.isDirectory()) {
+        let sub;
+        try { sub = await fs.readdir(path.join(folder, d.name)); } catch { continue; }
+        for (const n of sub) {
+          if (isVideo(n)) out.push({ filePath: path.join(folder, d.name, n), name: n });
+        }
+      }
+    }
+    return out;
   }
 
   _cacheKey(filePath, mtimeMs) {

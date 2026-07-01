@@ -64,9 +64,47 @@
     );
   }
 
+  // Linear-ticket settings popover: Claude API key + model, persisted to settings.
+  function TicketSettings({ s, actions }) {
+    const [key, setKey] = useState(s.claudeApiKey || '');
+    const [model, setModel] = useState(s.claudeModel || 'claude-opus-4-8');
+    const [saved, setSaved] = useState(false);
+    const save = async () => {
+      await actions.setTicketConfig({ claudeApiKey: key.trim(), claudeModel: model });
+      setSaved(true); setTimeout(() => setSaved(false), 1600);
+    };
+    return e(React.Fragment, null,
+      e('div', { className: 'pop-title' }, 'Linear ticket'),
+      e('div', { className: 'field-note' },
+        'After a recording, “Create ticket” transcribes your narration on-device, then sends the transcript and a few frames to Claude to draft a Linear ticket.'),
+      e('div', { style: { marginTop: 8 } },
+        e('div', { className: 'field-lbl' }, 'Claude API key'),
+        e('input', {
+          type: 'password', value: key, placeholder: 'sk-ant-…',
+          onChange: (ev) => setKey(ev.target.value),
+          style: { width: '100%', height: 34, borderRadius: 8, border: '1px solid var(--border)', padding: '0 10px', fontSize: 12.5, fontFamily: 'var(--mono)' },
+        }),
+      ),
+      e('div', { style: { marginTop: 8 } },
+        e('div', { className: 'field-lbl' }, 'Model'),
+        e('select', {
+          value: model, onChange: (ev) => setModel(ev.target.value),
+          style: { width: '100%', height: 34, borderRadius: 8, border: '1px solid var(--border)', padding: '0 8px', fontSize: 12.5 },
+        },
+          e('option', { value: 'claude-opus-4-8' }, 'Claude Opus 4.8 — best quality'),
+          e('option', { value: 'claude-sonnet-4-6' }, 'Claude Sonnet 4.6 — faster & cheaper'),
+        ),
+      ),
+      e('button', { className: 'pop-action', onClick: save, style: { marginTop: 10 } },
+        e(Icon, { name: saved ? 'check' : 'sparkle', size: 14 }), saved ? 'Saved' : 'Save'),
+      e('div', { className: 'pop-div' }),
+      e('button', { className: 'pop-action', onClick: () => actions.openTemplates() },
+        e(Icon, { name: 'film', size: 14 }), 'Edit ticket templates'),
+    );
+  }
+
   function SetupPanel({ s, set, actions }) {
-    const camActive = s.camOn && s.mode !== 'camera';
-    const [pop, setPop] = useState(null); // camera | mic | sys | output
+    const [pop, setPop] = useState(null); // mic | sys | output | share | ticket
     const toggle = (k) => setPop(pop === k ? null : k);
 
     // close popovers on Escape or when flow changes away from ready
@@ -78,9 +116,7 @@
     useEffect(() => { if (s.flow !== 'ready') setPop(null); }, [s.flow]);
 
     const micLabel = (s.mics.find((m) => m.deviceId === s.micDeviceId) || {}).label || 'Default microphone';
-    const camLabel = (s.cams.find((cm) => cm.deviceId === s.camDeviceId) || {}).label || (s.cams[0] ? s.cams[0].label : 'Default camera');
     const micSub = s.micOn ? micLabel : 'Muted';
-    const camSub = s.mode === 'camera' ? 'Recording source in this mode' : (s.camOn ? camLabel : 'Off');
     const qualityLabel = s.quality === 'fast' ? 'Fast' : s.quality === 'small' ? 'Smaller file' : 'Balanced';
 
     return e('div', { className: 'panel-fit' + (s.flow === 'recording' || s.flow === 'paused' ? ' dim-setup' : '') },
@@ -91,9 +127,8 @@
         e('div', { className: 'modes' },
           e(ModeCard, { icon: 'monitor', label: 'Full screen', active: s.mode === 'screen', onClick: () => actions.setMode('screen') }),
           e(ModeCard, { icon: 'appwindow', label: 'App window', active: s.mode === 'window', onClick: () => actions.setMode('window') }),
-          e(ModeCard, { icon: 'webcam', label: 'Camera only', active: s.mode === 'camera', onClick: () => actions.setMode('camera') }),
         ),
-        s.mode !== 'camera' && s.source
+        s.source
           ? e('div', { className: 'src-row', onClick: actions.openPicker, role: 'button', tabIndex: 0,
               onKeyDown: (ev) => { if (ev.key === 'Enter') actions.openPicker(); } },
               e('div', { className: 'src-thumb' },
@@ -112,26 +147,6 @@
 
       // ── Input ──
       e(Sec, { title: 'Input' },
-        e(DevRow, {
-          icon: 'webcam', title: 'Camera', sub: camSub,
-          on: s.mode === 'camera' ? true : s.camOn,
-          onToggle: (v) => set({ camOn: v }),
-          disabled: s.mode === 'camera',
-          open: pop === 'camera', onOpen: () => toggle('camera'), dir: 'down',
-          popover: e(React.Fragment, null,
-            e('div', { className: 'pop-title' }, 'Camera'),
-            e('select', { className: 'select', value: s.camDeviceId, onChange: (ev) => set({ camDeviceId: ev.target.value }) },
-              e('option', { value: '' }, 'Default camera'),
-              s.cams.map((c) => e('option', { key: c.deviceId, value: c.deviceId }, c.label))),
-            e('div', null,
-              e('div', { className: 'field-lbl' }, 'Shape'),
-              e(Seg, { value: s.camShape, onChange: (v) => set({ camShape: v }), options: [{ v: 'rounded', label: 'Rounded' }, { v: 'circle', label: 'Circle' }] }),
-            ),
-            e(PopRow, { title: 'Mirror camera', sub: 'Flip horizontally', on: s.camMirror, onChange: (v) => set({ camMirror: v }) }),
-            camActive && s.overlayEditable ? e('button', { className: 'pop-action', onClick: () => { setPop(null); actions.editOverlay(); } },
-              e(Icon, { name: 'maximize', size: 14 }), 'Adjust position in preview') : null,
-          ),
-        }),
         e(DevRow, {
           icon: s.micOn ? 'mic' : 'micoff', title: 'Microphone', sub: micSub,
           on: s.micOn, onToggle: (v) => { set({ micOn: v }); if (v) actions.probeMic(); },
@@ -201,35 +216,13 @@
           ),
         }),
         e(DevRow, {
-          icon: 'link', title: 'Share link',
-          sub: s.dropbox.connected
-            ? (s.shareLink ? 'Dropbox link, copied when saved' : 'Off')
-            : 'Connect Dropbox to enable',
-          on: s.shareLink && s.dropbox.connected,
-          onToggle: (v) => {
-            if (!s.dropbox.connected) { toggle('share'); return; } // open the Connect popover
-            set({ shareLink: v });
-          },
-          open: pop === 'share', onOpen: () => toggle('share'), dir: 'up',
-          popover: s.dropbox.connected
-            ? e(React.Fragment, null,
-                e('div', { className: 'pop-title' }, 'Share link'),
-                e('div', { className: 'field-note' },
-                  'After saving, the recording is uploaded to Apps/MyScreen Recorder in your Dropbox and a view link is copied to your clipboard.'),
-                e('div', { className: 'field-note' }, 'Connected as ', e('strong', null, s.dropbox.account || 'Dropbox'), '.'),
-                e('button', { className: 'pop-action', onClick: actions.disconnectDropbox },
-                  e(Icon, { name: 'x', size: 14 }), 'Disconnect Dropbox'),
-              )
-            : e(React.Fragment, null,
-                e('div', { className: 'pop-title' }, 'Share via Dropbox'),
-                e('div', { className: 'field-note' },
-                  'Recordings upload to Apps/MyScreen Recorder in your own Dropbox and the link lands on your clipboard.'),
-                e('button', { className: 'pop-action', onClick: actions.connectDropbox },
-                  e(Icon, { name: 'link', size: 14 }), 'Connect Dropbox'),
-                e('div', { className: 'pop-div' }),
-                e('div', { className: 'field-note' },
-                  'Using iCloud Drive or Google Drive instead? Set "Save to" (above) to a synced folder; the file syncs automatically and you copy its link from Finder.'),
-              ),
+          icon: 'sparkle', title: 'Linear ticket',
+          sub: s.claudeApiKey
+            ? ('Claude connected · ' + (s.claudeModel === 'claude-sonnet-4-6' ? 'Sonnet 4.6' : 'Opus 4.8'))
+            : 'Add a Claude key to draft tickets',
+          noToggle: true,
+          open: pop === 'ticket', onOpen: () => toggle('ticket'), dir: 'up',
+          popover: e(TicketSettings, { s, actions }),
         }),
       ),
     );

@@ -1,20 +1,14 @@
-/* MyScreen — RecorderController: the bridge between the React UI and the
+/* IssueFlow — RecorderController: the bridge between the React UI and the
    RecordingEngine + electronAPI. The engine stays the source of truth for
    recording state; React owns view/config state. The controller maps engine
-   events to the UI's flow vocabulary and owns all stream lifecycles.
-
-   Phase 2 behavior notes:
-   - Camera overlay during recording uses the engine's existing paths: canvas
-     compositing (fixed top-right) for window capture, the floating OS camera
-     window for full-screen. Preview-position editing arrives with the
-     parameterized compositing (Phase 4+).
-   - Saving is automatic: generated filename into the configured folder. */
+   events to the UI's flow vocabulary and owns the preview stream lifecycle.
+   Saving is automatic: a generated filename into the configured folder. */
 (function () {
   const api = window.electronAPI;
 
   function pad(n) { return String(n).padStart(2, '0'); }
 
-  function generateName(prefix = 'MyScreen') {
+  function generateName(prefix = 'IssueFlow') {
     const d = new Date();
     return `${prefix} ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} at ${d.getHours()}.${pad(d.getMinutes())}.${pad(d.getSeconds())}`;
   }
@@ -28,7 +22,6 @@
       this._set = null;
       this._toast = null;
       this._previewStream = null;
-      this._camStream = null;
       this._timer = null;
       this._countdownTimer = null;
       this._conversionStart = null;
@@ -54,20 +47,16 @@
         const settings = await api.getSettings();
         this.set({
           format: settings.format, quality: settings.quality,
-          camOn: settings.camOn, camDeviceId: settings.camDeviceId,
-          camMirror: settings.camMirror, camShape: settings.camShape,
-          camX: settings.camX, camY: settings.camY, camW: settings.camW,
           micOn: settings.micOn, micDeviceId: settings.micDeviceId,
           countdownOn: settings.countdownOn, hwEncode: settings.hwEncode,
           floatingOn: settings.floatingOn,
           folder: settings.folderDisplay, folderAbs: settings.folder,
-          shareLink: settings.shareLink,
+          claudeApiKey: settings.claudeApiKey || '',
+          claudeModel: settings.claudeModel || 'claude-opus-4-8',
         });
       } catch (err) {
         this.toast('Could not load settings; using defaults.');
       }
-
-      await this.refreshDropboxStatus();
 
       await this.refreshDevices();
       await this.refreshSources({ selectDefaults: true });
@@ -87,11 +76,9 @@
         const devices = await navigator.mediaDevices.enumerateDevices();
         const mics = devices.filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default')
           .map((d) => ({ deviceId: d.deviceId, label: d.label || `Microphone ${d.deviceId.slice(0, 8)}` }));
-        const cams = devices.filter((d) => d.kind === 'videoinput' && d.deviceId !== 'default')
-          .map((d) => ({ deviceId: d.deviceId, label: d.label || `Camera ${d.deviceId.slice(0, 8)}` }));
-        this.set({ mics, cams });
+        this.set({ mics });
       } catch (err) {
-        this.toast('Failed to detect audio/video devices.');
+        this.toast('Failed to detect microphones.');
       }
     }
 
@@ -132,12 +119,6 @@
       const s = this.get();
       if (this._engineOwnsStage()) return;
 
-      if (s.mode === 'camera') {
-        this._stopPreview();
-        await this._ensureCamStream();
-        return;
-      }
-
       const source = s.mode === 'screen' ? s.screenSource : s.windowSource;
       if (!source) { this._stopPreview(); this.set({ previewStream: null }); return; }
       if (this._previewSourceId === source.id && this._previewStream) return;
@@ -166,50 +147,12 @@
       }
     }
 
-    // Camera feed for the overlay bubble / camera-only stage.
-    async syncCamera() {
-      const s = this.get();
-      if (this._engineOwnsStage()) return;
-      const wantCam = s.mode === 'camera' || s.camOn;
-
-      if (!wantCam) { this._stopCam(); return; }
-      if (this._camStream && this._camDeviceId === (s.camDeviceId || '')) return;
-
-      this._stopCam();
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            ...(s.camDeviceId ? { deviceId: { ideal: s.camDeviceId } } : {}),
-            width: { ideal: 1280 }, height: { ideal: 720 },
-          },
-          audio: false,
-        });
-        this._camStream = stream;
-        this._camDeviceId = s.camDeviceId || '';
-        this.set({ camStream: stream });
-        // Labels become available after the first permission grant.
-        if (!(this.get().cams || []).some((c) => c.label && !c.label.startsWith('Camera '))) this.refreshDevices();
-      } catch (err) {
-        this.set({ camStream: null, camOn: s.mode === 'camera' ? s.camOn : false });
-        this.toast('Unable to access the camera. Check it is connected and permitted.');
-      }
-    }
-
     _stopPreview() {
       if (this._previewStream) {
         this._previewStream.getTracks().forEach((t) => t.stop());
         this._previewStream = null;
         this._previewSourceId = null;
       }
-    }
-
-    _stopCam() {
-      if (this._camStream) {
-        this._camStream.getTracks().forEach((t) => t.stop());
-        this._camStream = null;
-        this._camDeviceId = null;
-      }
-      this.set({ camStream: null });
     }
 
     _engineOwnsStage() {
@@ -219,7 +162,6 @@
     async _restorePreviews() {
       this._previewSourceId = null; // force re-acquire
       await this.syncPreview();
-      await this.syncCamera();
     }
 
     // --- recording flow ----------------------------------------------------------
@@ -251,35 +193,19 @@
 
     async _begin() {
       const s = this.get();
-      const source = s.mode === 'camera'
-        ? { type: 'camera', deviceId: s.camDeviceId || undefined, name: 'Camera' }
-        : s.mode === 'screen'
-          ? { type: 'screen', id: s.screenSource && s.screenSource.id, name: s.screenSource && s.screenSource.title }
-          : { type: 'window', id: s.windowSource && s.windowSource.id, name: s.windowSource && s.windowSource.app };
+      const source = s.mode === 'screen'
+        ? { type: 'screen', id: s.screenSource && s.screenSource.id, name: s.screenSource && s.screenSource.title }
+        : { type: 'window', id: s.windowSource && s.windowSource.id, name: s.windowSource && s.windowSource.app };
 
-      if (source.type !== 'camera' && !source.id) {
+      if (!source.id) {
         this.set({ flow: 'ready' });
         this.toast('Pick a source first.');
         return;
       }
 
-      // Overlay layout shares the preview bubble's coordinate system, so the
-      // recorded output matches what the user arranged on the stage. Both
-      // full-screen and window capture composite through the same canvas path.
-      const cameraOverlay = s.mode !== 'camera' && s.camOn
-        ? { x: s.camX, y: s.camY, w: s.camW, shape: s.camShape, mirror: s.camMirror }
-        : false;
-      if (cameraOverlay) {
-        // The engine acquires its own camera for compositing; release the bubble's.
-        this._stopCam();
-        await new Promise((r) => setTimeout(r, 150));
-      }
-
       try {
         await this.engine.start({
           source,
-          cameraOverlay,
-          cameraDeviceId: s.camDeviceId || undefined,
           mic: s.micOn,
           micDeviceId: s.micDeviceId || undefined,
           systemAudio: false, // not supported on macOS; shown as info in the panel
@@ -318,7 +244,7 @@
         // The engine owns the capture now; show its stream and drop the preview
         // so the source is only captured once.
         this._stopPreview();
-        this.set({ flow: 'recording', elapsed: 0, previewStream: this.engine.stream, camStream: null });
+        this.set({ flow: 'recording', elapsed: 0, previewStream: this.engine.stream });
         this._startTimer();
       });
       this.engine.on('state', ({ to, from }) => {
@@ -370,76 +296,10 @@
         const savedPath = result.filePath || destPath;
         this.set({ flow: 'saved', saveProgress: 100, lastFileName: savedPath.split('/').pop(), lastFilePath: savedPath });
         if (result.conversionFailed) this.toast('MP4 conversion failed; saved as WebM instead.');
-        this.maybeShare(savedPath);
       } catch (err) {
         this.set({ flow: 'ready' });
         this.toast(`Save failed: ${err.message}`);
       }
-    }
-
-    // --- Dropbox link sharing -------------------------------------------------------
-
-    async refreshDropboxStatus() {
-      try {
-        this.set({ dropbox: await api.dropboxStatus() });
-      } catch {
-        this.set({ dropbox: { connected: false, account: '', appKeySet: false } });
-      }
-    }
-
-    async connectDropbox() {
-      this.toast('Continue in your browser to connect Dropbox…');
-      try {
-        const { account } = await api.dropboxConnect();
-        await this.refreshDropboxStatus();
-        this.set({ shareLink: true });
-        this.toast(`Dropbox connected as ${account}.`);
-      } catch (err) {
-        this.toast(`Dropbox connection failed: ${err.message}`);
-      }
-    }
-
-    async disconnectDropbox() {
-      try {
-        this.set({ dropbox: await api.dropboxDisconnect(), shareLink: false });
-      } catch (err) {
-        this.toast(`Could not disconnect: ${err.message}`);
-      }
-    }
-
-    // Upload + create the shared link after a successful save, when enabled.
-    maybeShare(filePath) {
-      const s = this.get();
-      if (!s.shareLink || !s.dropbox || !s.dropbox.connected) {
-        this.set({ shareState: 'none', shareUrl: '', shareProgress: 0 });
-        return;
-      }
-      this._share(filePath);
-    }
-
-    async _share(filePath) {
-      this.set({ shareState: 'uploading', shareUrl: '', shareProgress: 0, sharePath: filePath });
-      try {
-        const { url } = await api.dropboxShare(filePath);
-        this.set({ shareState: 'ready', shareUrl: url, shareProgress: 100 });
-        try { await navigator.clipboard.writeText(url); this.toast('Dropbox link copied to clipboard.'); }
-        catch { this.toast('Dropbox link is ready.'); }
-      } catch (err) {
-        this.set({ shareState: 'error' });
-        this.toast(`Dropbox upload failed: ${err.message}`);
-      }
-    }
-
-    retryShare() {
-      const p = this.get().sharePath;
-      if (p) this._share(p);
-    }
-
-    async copyShareUrl() {
-      const url = this.get().shareUrl;
-      if (!url) return false;
-      try { await navigator.clipboard.writeText(url); return true; }
-      catch { this.toast('Could not copy the link.'); return false; }
     }
 
     // --- timer ---------------------------------------------------------------------
@@ -478,8 +338,9 @@
       api.onConversionComplete(() => {});
       api.onConversionStatus(() => {});
       api.onLibraryMeta((meta) => this._mergeLibraryMeta(meta));
-      api.onDropboxProgress(({ percent }) => {
-        if (this.get().shareState === 'uploading') this.set({ shareProgress: percent });
+
+      api.onTicketProgress((stage) => {
+        if (this.get().ticketFlow === 'running') this.set({ ticketStage: stage });
       });
 
       // Window closing: stream-to-disk means the data is already safe. Finalize
@@ -539,7 +400,7 @@
       const wantMp4 = s.format === 'mp4';
       const convert = wantMp4 && !isMp4;
       const ext = (isMp4 || wantMp4) ? '.mp4' : '.webm';
-      const destPath = `${folder}/${generateName('MyScreen recovered')}${ext}`;
+      const destPath = `${folder}/${generateName('IssueFlow recovered')}${ext}`;
       const rest = (s.recoverable || []).slice(1);
 
       this.set({ flow: 'saving', saveProgress: convert ? 0 : 50, saveEta: '', lastDuration: 0, recoverable: rest });
@@ -550,7 +411,6 @@
         const savedPath = result.filePath || destPath;
         this.set({ flow: 'saved', saveProgress: 100, lastFileName: savedPath.split('/').pop(), lastFilePath: savedPath });
         if (result.conversionFailed) this.toast('MP4 conversion failed; recovered as WebM instead.');
-        this.maybeShare(savedPath);
       } catch (err) {
         this.set({ flow: 'ready' });
         this.toast(`Recovery failed: ${err.message}`);
@@ -570,6 +430,60 @@
 
     reveal() {
       const p = this.get().lastFilePath;
+      if (p) api.revealInFinder(p);
+    }
+
+    // --- Linear ticket drafting ----------------------------------------------
+
+    async setTicketConfig(patch) {
+      this.set(patch); // claudeApiKey / claudeModel live in state + settings.json
+      await this.persistSettings(patch);
+    }
+
+    // Run the transcribe → Claude → ticket pipeline. `filePath` targets a
+    // specific recording (e.g. from the library); with no argument it re-uses
+    // the remembered target, falling back to the just-saved file. The target is
+    // remembered so the needkey / "Try again" re-entries (which call with no
+    // argument) still act on the recording the user picked. The pipeline itself
+    // reuses an existing transcript + screenshots when the recording has them.
+    async createTicket(filePath) {
+      if (filePath) this._ticketPath = filePath;
+      const target = this._ticketPath || this.get().lastFilePath;
+      if (!target) { this.toast('No recording to turn into a ticket.'); return; }
+      this._ticketPath = target;
+      if (!(this.get().claudeApiKey || '').trim()) {
+        this.set({ ticketFlow: 'needkey', ticketError: '', ticketResult: null });
+        return;
+      }
+      this.set({ ticketFlow: 'running', ticketStage: 'transcribing', ticketError: '', ticketResult: null });
+      try {
+        const result = await api.ticketGenerate(target);
+        const patch = { ticketFlow: 'done', ticketStage: 'done', ticketResult: result };
+        // The recording may have been moved into the ticket folder; point
+        // Reveal / re-create at its final location.
+        if (result.videoPath) {
+          patch.lastFilePath = result.videoPath;
+          patch.lastFileName = result.videoPath.split('/').pop();
+          this._ticketPath = result.videoPath;
+        }
+        this.set(patch);
+        if (this.get().view === 'library') this.loadLibrary(); // reflect moved/updated recordings
+      } catch (err) {
+        this.set({ ticketFlow: 'error', ticketError: err.message || 'Something went wrong.' });
+      }
+    }
+
+    closeTicket() {
+      this._ticketPath = null;
+      this.set({ ticketFlow: null, ticketResult: null, ticketError: '', ticketStage: '' });
+    }
+
+    // Reveal a specific recording (from the library) in Finder.
+    revealRecording(rec) {
+      if (rec && rec.path) api.revealInFinder(rec.path);
+    }
+
+    revealScreenshot(p) {
       if (p) api.revealInFinder(p);
     }
 
@@ -682,6 +596,12 @@
 
     openRecording(rec) {
       if (rec && rec.path) api.libraryOpen(rec.path);
+    }
+
+    // Open the recordings folder in Finder. With no path, opens the save folder.
+    async openSaveFolder(folderPath) {
+      try { await api.openFolder(folderPath); }
+      catch (err) { this.toast(`Could not open the folder: ${err.message}`); }
     }
 
     async chooseFolder() {

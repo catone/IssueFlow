@@ -9,7 +9,9 @@ const ffmpeg = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked')
 const RecordingWriter = require('./recording-writer');
 const SettingsStore = require('./settings-store');
 const LibraryStore = require('./library-store');
-const DropboxShare = require('./dropbox-share');
+const { generateTicket } = require('./ticket-pipeline');
+const { defaultWhisperPaths } = require('./transcribe');
+const ticketTemplates = require('./ticket-templates');
 
 let mainWindow;
 let isQuitting = false;
@@ -42,14 +44,16 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // The camera-overlay draw loop must keep running while the window is
-      // occluded or minimized, or composited recordings freeze.
+      // Keep timers/rAF running while the window is occluded so a recording
+      // started from a backgrounded window does not freeze.
       backgroundThrottling: false
     },
     icon: path.join(__dirname, 'assets', 'icon.png'),
     titleBarStyle: 'hiddenInset',
     show: false
   });
+  // (backgroundThrottling stays false: macOS suspends rAF in occluded windows,
+  // which can freeze a recording when its window isn't frontmost.)
 
   mainWindow.loadFile('index.html');
 
@@ -73,27 +77,21 @@ function createWindow() {
   }
 }
 
-// User settings (recording config + camera overlay layout), persisted in userData.
+// User settings (recording config), persisted in userData.
 const SETTINGS_DEFAULTS = {
-  folder: path.join(os.homedir(), 'Movies', 'MyScreen'),
+  folder: path.join(os.homedir(), 'Movies', 'IssueFlow'),
   format: 'mp4',            // mp4 | webm
   quality: 'balanced',      // fast | balanced | small (small maps to ffmpeg 'slow')
-  camOn: false,
-  camDeviceId: '',
-  camMirror: true,
-  camShape: 'rounded',      // rounded | circle
-  camX: 70, camY: 64, camW: 0.2,
   micOn: true,
   micDeviceId: '',
   countdownOn: true,
   hwEncode: false,
   floatingOn: true,
-  // Dropbox link sharing. The app key is a public PKCE client identifier
-  // (no secret) for the "MyScreen Recorder" Dropbox app; safe to ship.
-  shareLink: false,
-  dropboxAppKey: 'xyrkvu2ktrava1c',
-  dropboxAuth: null,
-  dropboxAccount: '',
+  // Linear ticket drafting: local whisper transcription + Claude analysis.
+  // The key is stored in plaintext settings.json (single-user, local app); a
+  // future hardening could move it to the macOS Keychain.
+  claudeApiKey: '',
+  claudeModel: 'claude-opus-4-8',
 };
 let settingsStore = null;
 
@@ -123,6 +121,15 @@ ipcMain.handle('reveal-in-finder', (event, filePath) => {
   if (typeof filePath === 'string' && filePath) shell.showItemInFolder(filePath);
 });
 
+// Open a folder (the save folder by default) in Finder. Creates the save
+// folder first so the button always works, even before the first recording.
+ipcMain.handle('open-folder', async (event, folderPath) => {
+  const target = (typeof folderPath === 'string' && folderPath) ? folderPath : settingsStore.get().folder;
+  await fs.mkdir(target, { recursive: true }).catch(() => {});
+  const err = await shell.openPath(target);
+  if (err) throw new Error(err);
+});
+
 ipcMain.handle('dialog:choose-folder', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openDirectory', 'createDirectory'],
@@ -147,21 +154,53 @@ ipcMain.handle('library:open', (event, filePath) => {
   if (typeof filePath === 'string' && filePath) shell.openPath(filePath);
 });
 
-// --- Dropbox link sharing ---
+// --- Linear ticket drafting ---
+// Transcribe locally (whisper), sample frames, and ask Claude to draft a ticket.
+// Streams stage names back via 'ticket:progress'. Returns the rendered ticket
+// plus the paths of the saved evidence screenshots.
 
-let dropboxShare = null;
+ipcMain.handle('ticket:generate', async (event, filePath) => {
+  if (typeof filePath !== 'string' || !filePath) throw new Error('No recording to analyze.');
+  const settings = settingsStore.get();
+  const apiKey = (settings.claudeApiKey || '').trim();
+  if (!apiKey) throw new Error('Add your Claude API key in the panel’s “Linear ticket” settings first.');
 
-ipcMain.handle('dropbox:status', () => dropboxShare.status());
-
-ipcMain.handle('dropbox:connect', async () => dropboxShare.connect());
-
-ipcMain.handle('dropbox:disconnect', () => { dropboxShare.disconnect(); return dropboxShare.status(); });
-
-ipcMain.handle('dropbox:share', async (event, filePath) => {
-  if (typeof filePath !== 'string' || !filePath) throw new Error('No file to share.');
-  return dropboxShare.uploadAndShare(filePath, (percent) => {
-    safeSend(mainWindow, 'dropbox:progress', { filePath, percent });
+  const { whisperBin, modelPath } = defaultWhisperPaths(app);
+  const templates = await ticketTemplates.loadTemplates(ticketTemplates.defaultTemplatesDir(app));
+  return generateTicket({
+    videoPath: filePath,
+    apiKey,
+    model: settings.claudeModel || undefined,
+    templates,
+    ffmpegPath: ffmpeg,
+    whisperBin,
+    modelPath,
+    registerChild: (proc) => {
+      activeChildProcesses.add(proc);
+      proc.on('exit', () => activeChildProcesses.delete(proc));
+    },
+    onProgress: (stage) => safeSend(mainWindow, 'ticket:progress', stage),
   });
+});
+
+// --- editable ticket templates ---
+// User-editable Markdown templates under userData/ticket-templates.
+
+ipcMain.handle('templates:list', () => ticketTemplates.listTemplates(ticketTemplates.defaultTemplatesDir(app)));
+
+ipcMain.handle('templates:read', (event, id) => ticketTemplates.readTemplate(ticketTemplates.defaultTemplatesDir(app), id));
+
+ipcMain.handle('templates:write', (event, { id, content }) =>
+  ticketTemplates.writeTemplate(ticketTemplates.defaultTemplatesDir(app), id, content));
+
+ipcMain.handle('templates:delete', (event, id) =>
+  ticketTemplates.deleteTemplate(ticketTemplates.defaultTemplatesDir(app), id));
+
+ipcMain.handle('templates:reveal', async () => {
+  const dir = ticketTemplates.defaultTemplatesDir(app);
+  await ticketTemplates.ensureSeeded(dir);
+  const err = await shell.openPath(dir);
+  if (err) throw new Error(err);
 });
 
 // --- permissions preflight ---
@@ -221,20 +260,10 @@ app.whenReady().then(async () => {
     path.join(app.getPath('userData'), 'settings.json'),
     SETTINGS_DEFAULTS
   );
-  // Settings files from the paste-in era persisted an empty app key, which
-  // would shadow the built-in default. Let the default win.
-  if (!settingsStore.get().dropboxAppKey) {
-    settingsStore.set({ dropboxAppKey: SETTINGS_DEFAULTS.dropboxAppKey });
-  }
 
   libraryStore = new LibraryStore({
     ffmpegPath: ffmpeg,
     cacheDir: path.join(app.getPath('userData'), 'thumbnails'),
-  });
-
-  dropboxShare = new DropboxShare({
-    settings: settingsStore,
-    openExternal: (url) => shell.openExternal(url),
   });
 
   if (process.platform === 'darwin') {

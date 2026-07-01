@@ -1,23 +1,27 @@
 {
-  "name": "myscreen-v2",
+  "name": "issueflow",
   "version": "1.0.0",
-  "description": "A clean, simple screen recorder built with Electron",
+  "description": "Record yourself talking through a bug or feature and turn it into a ready-to-paste ticket",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
+    "test:ui": "node test/ticket-ui-smoke.js",
     "build": "electron-builder",
     "dist": "npm run build:native && APPLE_KEYCHAIN_PROFILE=myscreen-notarize electron-builder",
-    "build:native": "node-gyp rebuild"
+    "dist:local": "npm run build:native && CSC_IDENTITY_AUTODISCOVERY=false electron-builder --mac dmg",
+    "build:native": "node-gyp rebuild",
+    "setup:whisper": "bash scripts/setup-whisper.sh"
   },
   "keywords": [
     "screen-recorder",
     "electron",
     "video"
   ],
-  "author": "Tim Metz",
-  "license": "MIT",
+  "author": "Josh Catone",
+  "license": "GPL-3.0-or-later",
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.106.0",
     "ffmpeg-static": "^5.2.0",
     "node-addon-api": "^8.8.0"
   },
@@ -26,38 +30,42 @@
     "electron-builder": "^24.13.3"
   },
   "build": {
-    "appId": "com.timmetz.myscreen",
-    "productName": "MyScreen",
+    "appId": "com.issueflow.app",
+    "productName": "IssueFlow",
     "directories": {
       "output": "dist",
       "buildResources": "build-res"
     },
+    "afterPack": "./build-res/after-pack.js",
     "files": [
       "main.js",
       "preload.js",
       "recording-engine.js",
       "recording-writer.js",
-      "dropbox-share.js",
       "settings-store.js",
       "library-store.js",
+      "ticket-pipeline.js",
+      "transcribe.js",
+      "claude-ticket.js",
+      "ticket-templates.js",
       "index.html",
       "ui/**",
       "vendor/**",
+      "!vendor/whisper/**",
       "assets/**"
     ],
     "mac": {
       "category": "public.app-category.video",
-      "icon": "assets/icon.png",
+      "icon": "assets/icon.icns",
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "entitlements": "build-res/entitlements.mac.plist",
       "entitlementsInherit": "build-res/entitlements.mac.plist",
       "extendInfo": {
-        "NSCameraUsageDescription": "MyScreen records your camera for the optional overlay and camera-only recordings.",
-        "NSMicrophoneUsageDescription": "MyScreen records your microphone so your voice is in the recording.",
-        "NSScreenCaptureUsageDescription": "MyScreen captures your screen to create recordings."
+        "NSMicrophoneUsageDescription": "IssueFlow records your microphone so your narration is captured with the recording.",
+        "NSScreenCaptureUsageDescription": "IssueFlow captures your screen to create recordings."
       },
-      "notarize": true
+      "notarize": false
     },
     "dmg": {
       "contents": [
@@ -80,6 +88,10 @@
       {
         "from": "build/Release/screen_prompt.node",
         "to": "screen_prompt.node"
+      },
+      {
+        "from": "vendor/whisper",
+        "to": "whisper"
       }
     ]
   }

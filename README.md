@@ -1,42 +1,115 @@
-# MyScreen
+<div align="center">
 
-A free, open-source alternative to Loom for macOS: record your screen with an optional camera bubble, get an MP4 saved locally, and (if you want) a share link uploaded to your own Dropbox. No accounts, no subscriptions, your recordings never touch anyone else's server.
+<img src="assets/icon.png" width="120" alt="IssueFlow icon" />
 
-![MyScreen](assets/icon.png)
+# IssueFlow
 
-## Download
+**Record yourself talking through a bug or feature — get a ready-to-paste ticket.**
 
-Grab the latest DMG from [Releases](../../releases/latest), open it, and drag MyScreen to Applications.
+Screen recording → on-device transcription → Claude drafts the ticket, picks the template, and pulls the evidence screenshots. Local-first, macOS, uses your own Anthropic API key.
 
-The app is signed and notarized. On first launch, macOS requires a one-time manual step to allow screen recording (Apple removed the automatic prompt in recent macOS versions); the app walks you through it.
+[⬇︎ **Download the latest DMG**](https://github.com/catone/IssueFlow/releases/latest)
+
+macOS 13+ · Apple Silicon · GPL-3.0 · No accounts, no telemetry
+
+</div>
+
+---
+
+IssueFlow is a fork of **[MyScreen](https://github.com/metztim/MyScreen)** by Tim Metz (a free, open-source screen recorder). See [Why this fork](#why-this-fork).
+
+## Why this fork
+
+MyScreen already solves the hard, unglamorous part: reliable macOS screen + microphone capture that streams to disk and survives a crash. Rather than rebuild that, IssueFlow repurposes it for one specific job — **turning a spoken walkthrough into a written ticket**.
+
+So this fork:
+
+- **adds** on-device transcription, Claude analysis, editable ticket templates, per‑ticket folders, and re‑generation from the library;
+- **removes** what that job doesn't need — the camera overlay and the Dropbox share‑link feature — to keep the app focused and private.
+
+Everything stays on your Mac except the one step you opt into: sending the transcript and a few frames to Claude to draft the ticket.
+
+## What it does
+
+1. **Record** your screen (full screen or a single window) with your mic while you talk through the issue.
+2. Hit **Stop → Create ticket** — or right‑click any past recording in **Recordings → Generate ticket**.
+3. Your narration is **transcribed on‑device** with [whisper.cpp](https://github.com/ggerganov/whisper.cpp).
+4. The transcript plus a handful of sampled frames go to **Claude**, which chooses the right **template** (e.g. Bug vs. Engineering), fills each section, and selects 1–4 **evidence screenshots**.
+5. You get an **editable draft** with per‑section copy buttons. Nothing is pushed anywhere — you paste it into your tracker (Linear, GitHub, Jira, …).
+
+Each ticket is saved to its own folder next to the recording — the video, the screenshots, and the ticket as `ticket.md` + `ticket.json` — so a ticket is one self‑contained thing you can archive or delete in one go. Re‑generating an existing ticket **reuses the saved transcript and screenshots** (no re‑transcription), which makes it cheap to re‑draft or try a different model.
 
 ## Features
 
-- **Full screen, window, or camera-only recording** with a live preview
-- **Camera overlay**: draggable, resizable bubble (rounded or circle, mirrored or not) composited into the recording exactly as previewed
-- **Pause and resume** (paused time excluded from the recording)
-- **Auto-save**: recordings land in `~/Movies/MyScreen` (configurable) as MP4 or WebM, no save dialogs
-- **Share links via your own Dropbox**: connect once, and every saved recording uploads to your Dropbox with a view link copied to your clipboard
-- **Crash recovery**: recordings stream to disk while recording; if the app dies mid-take, it offers the recovered video on next launch
-- **Quality presets** and optional hardware encoding
+- **Screen or window recording** with live preview, 3‑2‑1 countdown, pause/resume, and a floating control bar.
+- **Talk‑through → ticket**: on‑device transcription + Claude drafting, with evidence screenshots chosen automatically.
+- **Editable templates**: ticket formats are plain Markdown you can add, edit, or remove in‑app (or in the templates folder). Claude picks the best‑fitting one.
+- **Regenerate anytime**: right‑click a recording to re‑draft; reuses the stored transcript/screenshots so you can iterate or switch models.
+- **Self‑contained ticket folders**: video + screenshots + `ticket.md`/`ticket.json` together.
+- **Crash‑safe**: recordings stream to disk; an interrupted take is offered back on next launch.
+- **Local‑first**: MP4/WebM saved to `~/Movies/IssueFlow`, no save dialogs, no backend, no account.
+
+## How it works
+
+| Step | Where it runs |
+| --- | --- |
+| Screen + mic capture, save to disk | Your Mac (Electron + ffmpeg) |
+| Transcription (whisper.cpp, `base.en`) | Your Mac — audio never leaves |
+| Frame sampling | Your Mac (ffmpeg) |
+| Ticket drafting (template choice, sections, screenshot selection) | Anthropic API — **transcript + sampled frames only**, with your key |
+
+The Claude call is the only thing that leaves your machine, only when you run the ticket feature, and only ever the transcript plus a few frames — surfaced in the UI so there are no surprises.
+
+## Getting started
+
+1. **[Download the latest DMG](https://github.com/catone/IssueFlow/releases/latest)**, open it, and drag **IssueFlow** to your Applications folder.
+2. The app is **not code‑signed**, so on first launch macOS will block it. **Right‑click the app → Open → Open** (you only do this once). After that it launches normally and can live in your Dock and Launchpad.
+3. On first run, IssueFlow walks you through granting **Microphone** and **Screen Recording** permission. Screen Recording needs a one‑time manual toggle in System Settings (Apple removed the automatic prompt in recent macOS) and a restart — the app guides you.
+4. Open the **Linear ticket** settings in the right‑hand panel and paste your **Anthropic API key** (from [console.anthropic.com](https://console.anthropic.com)). Recording works without it; drafting tickets needs it.
+
+### Build from source
+
+Requires Node.js, Xcode Command Line Tools, and `cmake` (to build the bundled whisper.cpp).
+
+```bash
+git clone https://github.com/catone/IssueFlow.git
+cd IssueFlow
+npm install
+npm run setup:whisper     # builds whisper.cpp + fetches the base.en model
+npm start                 # run in development
+npm run dist:local        # build an unsigned installable DMG in dist/
+```
+
+## Permissions
+
+| Permission | Why |
+| --- | --- |
+| **Microphone** | To capture your narration alongside the recording. |
+| **Screen Recording** | To capture your screen. Granted once in System Settings; the app shows you how. |
 
 ## Privacy
 
-Recordings are written to your local disk. The optional share feature uploads to *your* Dropbox account via OAuth (the app folder `Apps/MyScreen Recorder/` is the only thing it can access). There is no telemetry, no backend, no account.
+- Recordings and tickets are written to your **local disk** only.
+- Transcription runs **on your Mac**; your **audio and video never leave the machine**.
+- The single network call is to **Anthropic**, only when you generate a ticket, sending only the transcript and a few sampled frames, authenticated with **your own API key**.
+- No telemetry, no backend, no account.
 
 ## Development
 
-Vanilla JavaScript, no build step: UI files load directly via script tags (React 18 UMD, vendored). The recording engine is DOM-free and unit-tested with fakes.
+Vanilla‑JS Electron app, **no build step** — UI files load via `<script>` tags (React 18 UMD, `React.createElement`). Main‑process modules handle recording, ffmpeg, transcription, and the Claude call; all are dependency‑injected and covered by fake‑driven tests.
 
 ```bash
-npm install        # also compiles the native screen-permission addon
-npm start          # run the app
-npm test           # engine + writer tests (node:test, no permissions needed)
-npm run dist       # build a signed DMG (requires Apple Developer credentials)
+npm test        # unit tests (recording engine, pipeline, templates, Claude call)
+npm run test:ui # headless renderer smoke test
 ```
 
-Architecture notes, testing recipes, and macOS permission gotchas live in [CLAUDE.md](CLAUDE.md) and [docs/TESTING.md](docs/TESTING.md).
+## Acknowledgments
+
+- **[MyScreen](https://github.com/metztim/MyScreen)** by Tim Metz — the screen‑recording foundation this is forked from.
+- **[whisper.cpp](https://github.com/ggerganov/whisper.cpp)** for on‑device transcription.
+- **[ffmpeg](https://ffmpeg.org/)** for capture, conversion, and frame extraction.
+- **[Anthropic Claude](https://www.anthropic.com/)** for drafting the tickets.
 
 ## License
 
-[GPL-3.0](LICENSE). Fork it, improve it, ship it. Derivatives must stay open source.
+Licensed under the **[GNU General Public License v3.0](LICENSE)**, the same license as the upstream MyScreen project. You are free to use, study, share, and modify it; derivative works must remain under GPL‑3.0.

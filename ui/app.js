@@ -1,6 +1,6 @@
-/* MyScreen — root app. React owns view/config state; RecorderController owns
+/* IssueFlow — root app. React owns view/config state; RecorderController owns
    the engine, streams, and IPC. Flow vocabulary:
-   ready|picker|overlayEdit|countdown|recording|stopping|saving|saved|permissions|recovery
+   ready|picker|countdown|recording|stopping|saving|saved|permissions|recovery
    ('paused' joins in the pause/resume phase.) */
 (function () {
   const e = React.createElement;
@@ -14,16 +14,10 @@
     screenSource: null,
     windowSource: null,
     pickScreens: [], pickWindows: [],
-    camOn: false, camDeviceId: '', camMirror: true, camShape: 'rounded',
-    camX: 70, camY: 64, camW: 0.2,
-    overlayEditable: true,         // engine composites the overlay at the arranged layout (window mode)
     micOn: true, micDeviceId: '',
-    mics: [], cams: [],
+    mics: [],
     format: 'mp4', quality: 'balanced',
-    folder: '~/Movies/MyScreen', folderAbs: '',
-    shareLink: false,
-    dropbox: { connected: false, account: '', appKeySet: false },
-    shareState: 'none', shareUrl: '', shareProgress: 0, sharePath: '',
+    folder: '~/Movies/IssueFlow', folderAbs: '',
     countdownOn: true,
     hwEncode: false, floatingOn: true,
     countdownN: 3,
@@ -31,15 +25,18 @@
     saveProgress: 0, saveEta: '',
     lastFileName: '', lastFilePath: '',
     recoverable: [],
-    previewStream: null, camStream: null,
+    previewStream: null,
     permState: { screen: 'ok', cam: 'ok', mic: 'ok' },
     toastMsg: '',
+    // Linear ticket drafting
+    claudeApiKey: '', claudeModel: 'claude-opus-4-8',
+    ticketFlow: null, ticketStage: '', ticketResult: null, ticketError: '',
+    templatesOpen: false,
   };
 
   // settings persisted across sessions (must exist in main.js SETTINGS_DEFAULTS)
-  const PERSISTED = ['format', 'quality', 'camOn', 'camDeviceId', 'camMirror', 'camShape',
-    'camX', 'camY', 'camW', 'micOn', 'micDeviceId', 'countdownOn', 'hwEncode', 'floatingOn',
-    'shareLink'];
+  const PERSISTED = ['format', 'quality', 'micOn', 'micDeviceId', 'countdownOn', 'hwEncode',
+    'floatingOn'];
 
   function fmt(sec) {
     sec = Math.max(0, Math.floor(sec));
@@ -72,7 +69,6 @@
     const screenId = s.screenSource && s.screenSource.id;
     const windowId = s.windowSource && s.windowSource.id;
     useEffect(() => { c.syncPreview(); }, [s.mode, screenId, windowId]);
-    useEffect(() => { c.syncCamera(); }, [s.mode, s.camOn, s.camDeviceId]);
 
     // persist settings (debounced)
     const persistT = useRef(null);
@@ -105,10 +101,6 @@
       if (item.kind === 'screen') set({ screenSource: item, mode: 'screen', flow: 'ready', pickerPendingMode: null });
       else set({ windowSource: item, mode: 'window', flow: 'ready', pickerPendingMode: null });
     }
-    function editOverlay() {
-      if (!sRef.current.overlayEditable) return;
-      set({ flow: 'overlayEdit' });
-    }
     function setFlow(f) { set({ flow: f }); }
 
     function recordAgain() { set({ flow: 'ready', elapsed: 0, saveProgress: 0 }); }
@@ -121,7 +113,7 @@
     const pauseSupported = typeof c.engine.pause === 'function';
 
     const actions = {
-      setMode, openPicker, closePicker, confirmPicker, editOverlay, setFlow,
+      setMode, openPicker, closePicker, confirmPicker, setFlow,
       startRecording: () => c.startRecording(),
       togglePause: () => c.togglePause(),
       stop: () => c.stop(),
@@ -135,11 +127,16 @@
       discardRecovery: () => c.discardFirstRecoverable(),
       reveal: () => c.reveal(),
       openRecording: (r) => c.openRecording(r),
+      openSaveFolder: (p) => c.openSaveFolder(p),
+      revealRecording: (r) => c.revealRecording(r),
+      createTicketFor: (r) => c.createTicket(r && r.path),
       chooseFolder: () => c.chooseFolder(),
-      connectDropbox: () => c.connectDropbox(),
-      disconnectDropbox: () => c.disconnectDropbox(),
-      retryShare: () => c.retryShare(),
-      copyShareUrl: () => c.copyShareUrl(),
+      createTicket: () => c.createTicket(),
+      closeTicket: () => c.closeTicket(),
+      setTicketConfig: (patch) => c.setTicketConfig(patch),
+      revealScreenshot: (p) => c.revealScreenshot(p),
+      openTemplates: () => set({ templatesOpen: true }),
+      closeTemplates: () => set({ templatesOpen: false }),
       toast, fmt,
     };
 
@@ -153,8 +150,7 @@
         if (ev.code === 'Space' && st.flow === 'ready' && st.view === 'recorder' && ev.target.tagName !== 'INPUT' && ev.target.tagName !== 'SELECT') {
           ev.preventDefault(); c.startRecording();
         } else if (ev.code === 'Escape') {
-          if (st.flow === 'overlayEdit') setFlow('ready');
-          else if (st.flow === 'countdown') c.cancelCountdown();
+          if (st.flow === 'countdown') c.cancelCountdown();
         }
       }
       window.addEventListener('keydown', onKey);
@@ -164,17 +160,15 @@
     // --- derived transport content ---------------------------------------------
     const stateInfo = (() => {
       switch (s.flow) {
-        case 'recording': return { led: 'rec', t: 'Recording', sub: (s.mode === 'screen' ? 'Full screen' : s.mode === 'window' ? (source ? source.app : 'Window') : 'Camera') + (s.micOn ? ' · mic on' : '') };
+        case 'recording': return { led: 'rec', t: 'Recording', sub: (s.mode === 'screen' ? 'Full screen' : (source ? source.app : 'Window')) + (s.micOn ? ' · mic on' : '') };
         case 'paused': return { led: 'busy', t: 'Paused', sub: 'Recording is paused' };
         case 'stopping': return { led: 'busy', t: 'Finishing up…', sub: 'Writing the final chunk' };
         case 'countdown': return { led: 'busy', t: 'Starting…', sub: 'Get ready' };
         default: {
-          const where = s.mode === 'screen' ? (source ? source.title : 'screen') : s.mode === 'window' ? (source ? source.app : 'a window') : 'your camera';
+          const where = s.mode === 'screen' ? (source ? source.title : 'screen') : (source ? source.app : 'a window');
           const bits = [where];
-          if (s.camOn && s.mode !== 'camera') bits.push('camera');
           bits.push(s.micOn ? 'mic' : 'no mic');
           bits.push(s.format === 'mp4' ? 'MP4' : 'WebM');
-          if (s.shareLink && s.dropbox.connected) bits.push('share link');
           return { led: 'ok', t: 'Ready to record', sub: 'Will capture ' + bits.join(' · ') };
         }
       }
@@ -185,10 +179,10 @@
     // --- render -----------------------------------------------------------------
     return e('div', { className: 'win' },
       e('div', { className: 'titlebar' },
-        e('div', { className: 'brand' }, MarkSVG(), e('span', { className: 'name' }, 'MyScreen')),
+        e('div', { className: 'brand' }, e('img', { className: 'mark', src: 'assets/logo.png', alt: 'IssueFlow', draggable: false }), e('span', { className: 'name' }, 'IssueFlow')),
         e('div', { className: 'tb-spacer' }),
         e('div', { className: 'tb-nav' },
-          e('button', { className: 'tb-btn' + (s.view === 'recorder' ? ' active' : ''), onClick: () => set({ view: 'recorder' }) }, e(Icon, { name: 'webcam', size: 15, className: 'ic' }), 'Record'),
+          e('button', { className: 'tb-btn' + (s.view === 'recorder' ? ' active' : ''), onClick: () => set({ view: 'recorder' }) }, e(Icon, { name: 'monitor', size: 15, className: 'ic' }), 'Record'),
           e('button', { className: 'tb-btn' + (s.view === 'library' ? ' active' : ''), onClick: () => set({ view: 'library' }) }, e(Icon, { name: 'film', size: 15, className: 'ic' }), 'Recordings'),
         ),
       ),
@@ -212,6 +206,8 @@
       s.flow === 'recovery' ? e(window.Recovery, { actions, recoverable: s.recoverable }) : null,
       s.flow === 'saving' ? e(window.Saving, { s, actions }) : null,
       s.flow === 'saved' ? e(window.Saved, { s, actions }) : null,
+      s.ticketFlow ? e(window.TicketSheet, { s, actions }) : null,
+      s.templatesOpen ? e(window.TemplatesEditor, { actions }) : null,
       e(window.Toast, { msg: s.toastMsg }),
     );
   }
@@ -237,13 +233,5 @@
     );
   }
 
-  function MarkSVG() {
-    return e('svg', { className: 'mark', viewBox: '0 0 32 32', fill: 'none' },
-      e('rect', { x: 2, y: 5, width: 28, height: 22, rx: 6, fill: '#14aae2' }),
-      e('circle', { cx: 16, cy: 16, r: 6, fill: '#fff' }),
-      e('circle', { cx: 16, cy: 16, r: 2.6, fill: '#e8212d' }),
-    );
-  }
-
-  window.MyScreenApp = App;
+  window.IssueFlowApp = App;
 })();

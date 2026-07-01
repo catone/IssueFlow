@@ -7,9 +7,7 @@
   <true/>
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
   <true/>
-  <!-- Media capture -->
-  <key>com.apple.security.device.camera</key>
-  <true/>
+  <!-- Media capture (microphone for narration; screen capture is not gated by an entitlement) -->
   <key>com.apple.security.device.audio-input</key>
   <true/>
 </dict>

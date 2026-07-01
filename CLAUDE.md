@@ -1,61 +1,50 @@
-# MyScreen
+# IssueFlow
 
-Mac-only Electron screen recorder (a free, open-source alternative to Loom). Vanilla JS, **no build step** — files load via `<script>` tags. Don't introduce bundlers, JSX, or npm UI frameworks.
-
-## Positioning
-
-Canonical description: **"a free, open-source alternative to Loom"**. Use this phrasing in ALL user-facing copy: README, GitHub repo description, release notes, app store listings, social posts. Never "Loom clone" (implies copying, weaker positioning) and never "in the spirit of Loom" (superseded). "Alternative to Loom" is established nominative-fair-use convention (cf. Cap, 17k+ stars, same framing). Never use Loom's logo or put "Loom" in the app name.
+Mac-only Electron app that turns a spoken screen-recording into a paste-ready ticket. A fork of [MyScreen](https://github.com/metztim/MyScreen) (the screen-recording core). Vanilla JS, **no build step** — UI files load via `<script>` tags. Don't introduce bundlers, JSX, or npm UI frameworks.
 
 ## Architecture
 
-- `main.js` — window, IPC, ffmpeg conversion, settings/library/permissions/Dropbox glue
-- `recording-engine.js` — renderer, DOM-free except canvas compositing. **Source of truth for recording state** (idle/acquiring/recording/paused/stopping/error). Streams MediaRecorder chunks to disk via IPC. Injectable deps; tested with fakes.
-- `recording-writer.js` — main process, stream-to-disk + crash-recovery sidecars
-- `settings-store.js`, `library-store.js`, `dropbox-share.js` — main-process modules (settings JSON, folder scan + ffmpeg thumbnails, OAuth PKCE + upload + shared link)
-- `ui/` — React 18 UMD (vendored in `vendor/`, production build), all components plain `React.createElement`, IIFEs exporting to `window.*`. Load order in `index.html` matters.
-  - `ui/controller.js` — the keystone: bridges React state ⇄ engine ⇄ electronAPI. React owns view/config state; controller owns streams, engine events → flow strings (`ready|picker|overlayEdit|countdown|recording|paused|stopping|saving|saved|permissions|recovery`).
-- Camera overlay: canvas compositing in the engine for BOTH window and full-screen capture; the preview bubble maps to the video content box so preview == output. No floating camera window (deleted).
+- `main.js` — Electron main: window, IPC, ffmpeg conversion, settings/library/permissions glue.
+- `recording-engine.js` — renderer, DOM-free. **Source of truth for recording state** (idle/acquiring/recording/paused/stopping/error). Streams MediaRecorder chunks to disk via IPC. Injectable deps; tested with fakes.
+- `recording-writer.js` — main process, stream-to-disk + crash-recovery sidecars.
+- `settings-store.js`, `library-store.js` — settings JSON; recordings folder scan (one level deep, so per-ticket subfolders are found) + ffmpeg thumbnails.
+- `transcribe.js`, `claude-ticket.js`, `ticket-pipeline.js`, `ticket-templates.js` — the talk-through ticket feature (main process):
+  - `transcribe.js` spawns the bundled whisper.cpp CLI (on-device).
+  - `claude-ticket.js` calls Claude (`@anthropic-ai/sdk`, structured output via `output_config.format`); the prompt + schema are built at call time from the loaded templates.
+  - `ticket-templates.js` loads/seeds/saves the user-editable Markdown templates under `userData/ticket-templates/`.
+  - `ticket-pipeline.js` orchestrates: extract audio → transcribe → sample frames → analyze → save a self-contained per-ticket folder (video moved in + screenshots + `ticket.md`/`ticket.json`). If a recording already has a transcript + screenshots (its sibling `ticket.json`), regeneration reuses them and only re-runs the model. All collaborators are injected for fake-driven tests.
+- `ui/` — React 18 UMD (vendored in `vendor/`), all components plain `React.createElement`, IIFEs exporting to `window.*`. **Load order in `index.html` matters.**
+  - `ui/controller.js` — the keystone: bridges React state ⇄ engine ⇄ electronAPI. Flow strings: `ready|picker|countdown|recording|paused|stopping|saving|saved|permissions|recovery`.
+  - `ui/ticket.js` (`window.TicketSheet`) draft sheet; `ui/templates.js` (`window.TemplatesEditor`) template editor; `ui/library.js` recordings grid (right-click → Generate ticket).
 
 ## Conventions
 
-- Recordings auto-save to the settings folder (`~/Movies/MyScreen` default), generated filename, no save dialog. WebM saves are remuxed (duration/cues).
+- Recordings auto-save to the settings folder (`~/Movies/IssueFlow` default), generated filename, no save dialog. WebM saves are remuxed (duration/cues).
 - Settings persist via `settings:get/set` IPC; UI persists the `PERSISTED` subset in `ui/app.js` (debounced). Keys must exist in `SETTINGS_DEFAULTS` (main.js).
 - System audio: shown as unavailable on macOS; never send `systemAudio: true`.
-- Quality `small` maps to ffmpeg preset `slow`.
+- **New root JS files must be added to the electron-builder `files` array in `package.json` manually** — it does not glob the root. `ui/**` and `assets/**` are globbed.
+
+## Tickets (whisper + Claude)
+
+- **whisper.cpp** is bundled like ffmpeg: a CPU binary (`vendor/whisper/whisper-cli`) + `ggml-base.en.bin`, spawned as a child process. Both are **gitignored**; build/fetch with `npm run setup:whisper` (needs cmake). Packaged via `extraResources` → `Resources/whisper/`.
+- **Claude**: `claudeModel` (default `claude-opus-4-8`) + `claudeApiKey` live in `SETTINGS_DEFAULTS` (plaintext in settings.json — single-user local app). IPC `ticket:generate` streams stage names via `ticket:progress`. Entry points: **Create ticket** on the saved sheet, and **Generate ticket** in the recordings list.
+- **Privacy**: transcription is on-device; only the transcript + sampled frames go to Anthropic, only when the user runs the feature with their own key. Keep this framing in user-facing copy.
 
 ## Testing
 
-- `npm test` — node:test with fake MediaRecorder/streams (engine + writer). Keep green; engine changes need fake-driven tests.
-- **Headless UI/E2E harness** (no TCC permissions needed): `npx electron . --remote-debugging-port=9223`, connect via CDP (node has global WebSocket), then:
-  - `window.__ms` = `{ set, get, controller }` state hook in `ui/app.js`
-  - Override `navigator.mediaDevices.getUserMedia` with canvas `captureStream()` (+ AudioContext oscillator for mic) to fake capture
-  - Drives the real UI through record → save → recovery; verifies everything except TCC-gated capture. Examples in session log 2026-06-10/11.
-- **Marketing screenshots**: `test/marketing-screenshots.js` — same CDP harness, captures 2x PNGs of ready/recording/saved states with fake content streams. Back up `~/Library/Application Support/myscreen-v2/settings.json` first (dev shares userData with the packaged app), restore after. Usage header in the script.
+- `npm test` — node:test with fakes (recording engine/writer, ticket pipeline, claude-ticket, templates). Keep green; injected collaborators mean no binaries/model/network are needed.
+- `npm run test:ui` — boots the app headless under CDP (`--remote-debugging-port`) and drives the ticket sheet + templates editor via the `window.__ms` state hook. No TCC permissions required.
 
-## Git & distribution
+## Packaging
 
-- **Branches:** `main` = public lineage, pushed to github.com/metztim/MyScreen (GPL-3.0). `master` + `archive/pre-public` = full private pre-release history, local only, NEVER push. Work on `main`.
-- **Release flow:** `npm run dist` compiles the native addon (node-gyp), builds, signs (Developer ID: Mengtian, team 4UKU37ST4J), and notarizes via keychain profile `myscreen-notarize` (`APPLE_KEYCHAIN_PROFILE`). Then `gh release upload v<X> dist/MyScreen-<X>-arm64.dmg --clobber`. Verify: `spctl -a -vv -t install dist/mac-arm64/MyScreen.app` → "Notarized Developer ID".
-- **node-gyp owns `build/`** (gitignored, wiped on rebuild); electron-builder resources live in `build-res/` (entitlements). The addon ships via `extraResources` as `Resources/screen_prompt.node`.
-- New root JS files must be added to the electron-builder `files` list manually - it does not glob the root.
+- `npm run dist:local` — builds an **unsigned** installable DMG (`dist/IssueFlow-<v>-arm64.dmg`, Apple Silicon). Unsigned apps need right-click → Open on first launch.
+- ffmpeg must stay in `asarUnpack` and its path `.replace('app.asar', 'app.asar.unpacked')`. The native `screen_prompt.node` addon ships via `extraResources` (built by `npm run build:native`, node-gyp).
 
-## macOS 26 screen-recording permission model
+## macOS screen-recording permission
 
-There is NO system prompt for screen recording on macOS 15+ (tccd: "Service kTCCServiceScreenCapture does not allow prompting"). `getMediaAccessStatus('screen')` never returns not-determined; `CGRequestScreenCaptureAccess()` is a no-op; Chromium preflights capture and never reaches TCC. The flow that works:
-1. Enable in the permissions sheet calls `native/screen-prompt.mm` (in-process SCShareableContent - prompts on macOS 13/14, registers intent on 15+) AND opens the Settings pane.
-2. The user manually toggles/+ MyScreen in Screen & System Audio Recording (the sheet's guided steps + Settings mock cover this), then restarts (sheet has a Restart button; macOS also offers Quit & Reopen).
-3. First real capture then shows a separate "bypass the system private window picker" Allow dialog.
-
-Testing TCC: launch via `open` or a real install - terminal-spawned apps inherit the terminal's TCC identity. `tccutil reset All com.timmetz.myscreen` + wiping `~/Library/Application Support/myscreen-v2` simulates a new user. Re-signing with a different cert wipes grants; same-cert rebuilds keep them. Debug via `/usr/bin/log show --predicate 'process == "tccd"'` (full path - zsh shadows `log`).
+There is no system prompt for screen recording on macOS 15+. The permissions sheet triggers an in-process ScreenCaptureKit enumeration (prompts on 13/14, registers intent on 15+) AND opens the Settings pane; the user toggles the app on under Screen & System Audio Recording, then restarts. In dev the app shows as **Electron** in System Settings; the packaged app shows as **IssueFlow**.
 
 ## Gotchas
 
-- **TCC**: dev runs use the Electron binary's identity (shows as "Electron" in System Settings); the packaged app has its own ("MyScreen") and needs permissions granted separately. Screen Recording requires app restart after granting.
-- **`backgroundThrottling: false`** on the main window is load-bearing: macOS suspends rAF in occluded windows, which froze composited recordings (1-frame outputs).
+- **`backgroundThrottling: false`** on the main window is load-bearing: macOS suspends timers/rAF in occluded windows, which can freeze a recording.
 - `desktopCapturer` appIcons can be empty NativeImages — `toDataURL()` then yields a truthy-but-broken data URL; guard with `isEmpty()`.
-- Packaging: `npm run dist`. ffmpeg must stay in `asarUnpack` and its path `.replace('app.asar', 'app.asar.unpacked')`. No Developer ID cert yet — DMGs need "Open Anyway" on other Macs until notarized.
-- Dropbox: one developer app key (PKCE, public, "MyScreen Recorder" app under Tim's account) serves all users; built into `SETTINGS_DEFAULTS`, each user OAuths their own account via the Share popover's Connect button.
-
-## Session continuity
-
-`docs/SESSION_LOG.md` (newest at bottom, `<!-- END_OF_SESSION_LOG -->` anchor). Notion anchor: "MyScreen" project (Personal Projects, `24cedc77-7df2-8028-9ed0-e867a96a6f5e`, personal workspace).

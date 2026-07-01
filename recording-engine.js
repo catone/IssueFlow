@@ -26,10 +26,6 @@ const STATES = Object.freeze({
   ERROR: 'error',
 });
 
-// Default camera-overlay layout (percent coords of the frame + width fraction),
-// matching the original hardcoded top-right compositing.
-const DEFAULT_OVERLAY = Object.freeze({ x: 80.5, y: 2.7, w: 0.18, shape: 'rounded', mirror: true });
-
 const DEFAULT_BITRATE = 2_500_000;
 const DEFAULT_TIMESLICE_MS = 1000;
 
@@ -276,16 +272,7 @@ class RecordingEngine {
     const base = await this._acquireVideoAndSystemAudio(source, options.systemAudio);
 
     const recordingStream = new this.MediaStream();
-    if (options.cameraOverlay && source.type !== 'camera') {
-      // cameraOverlay: true (legacy) or { x, y, w, shape, mirror }
-      const layout = options.cameraOverlay === true
-        ? DEFAULT_OVERLAY
-        : { ...DEFAULT_OVERLAY, ...options.cameraOverlay };
-      const composited = await this._composeCameraOverlayStream(base, options.cameraDeviceId, layout);
-      for (const track of composited.getTracks()) recordingStream.addTrack(track);
-    } else {
-      for (const track of base.getTracks()) recordingStream.addTrack(track);
-    }
+    for (const track of base.getTracks()) recordingStream.addTrack(track);
 
     if (options.mic) {
       const micTracks = await this._acquireMicTracks(options.micDeviceId);
@@ -294,104 +281,7 @@ class RecordingEngine {
     return recordingStream;
   }
 
-  async _composeCameraOverlayStream(base, cameraDeviceId, layout = DEFAULT_OVERLAY) {
-    if (!this.document || !this.requestAnimationFrame) {
-      throw new Error('Camera overlay compositing requires DOM canvas support.');
-    }
-
-    const sourceVideo = this.document.createElement('video');
-    sourceVideo.muted = true;
-    sourceVideo.playsInline = true;
-    sourceVideo.srcObject = base;
-
-    const camera = await this.mediaDevices.getUserMedia({
-      video: {
-        ...(cameraDeviceId ? { deviceId: { ideal: cameraDeviceId } } : {}),
-        width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 },
-      },
-      audio: false,
-    });
-    const cameraVideo = this.document.createElement('video');
-    cameraVideo.muted = true;
-    cameraVideo.playsInline = true;
-    cameraVideo.srcObject = camera;
-
-    await Promise.all([this._playVideo(sourceVideo), this._playVideo(cameraVideo)]);
-
-    const settings = base.getVideoTracks()[0].getSettings ? base.getVideoTracks()[0].getSettings() : {};
-    const width = sourceVideo.videoWidth || settings.width || 1280;
-    const height = sourceVideo.videoHeight || settings.height || 720;
-
-    const canvas = this.document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Unable to create recording canvas.');
-
-    // Overlay geometry from the layout (percent coords + width fraction), the
-    // same coordinate system the preview bubble uses, so preview == output.
-    const circle = layout.shape === 'circle';
-    const ow = Math.round(width * layout.w);
-    const oh = circle ? ow : Math.round(ow * 3 / 4);
-    const ox = Math.round(width * layout.x / 100);
-    const oy = Math.round(height * layout.y / 100);
-    const cornerR = circle ? ow / 2 : Math.max(6, Math.round(ow * 0.07));
-
-    const draw = () => {
-      ctx.drawImage(sourceVideo, 0, 0, width, height);
-      ctx.save();
-      // Clip to the bubble shape, then draw the camera covering it (center-crop).
-      ctx.beginPath();
-      if (circle) ctx.arc(ox + ow / 2, oy + oh / 2, ow / 2, 0, Math.PI * 2);
-      else if (ctx.roundRect) ctx.roundRect(ox, oy, ow, oh, cornerR);
-      else ctx.rect(ox, oy, ow, oh);
-      ctx.clip();
-
-      const vw = cameraVideo.videoWidth || 640, vh = cameraVideo.videoHeight || 480;
-      const va = vw / vh, da = ow / oh;
-      let sx = 0, sy = 0, sw = vw, sh = vh;
-      if (va > da) { sw = vh * da; sx = (vw - sw) / 2; }
-      else { sh = vw / da; sy = (vh - sh) / 2; }
-
-      if (layout.mirror) {
-        ctx.translate(ox + ow, oy);
-        ctx.scale(-1, 1);
-        ctx.drawImage(cameraVideo, sx, sy, sw, sh, 0, 0, ow, oh);
-      } else {
-        ctx.drawImage(cameraVideo, sx, sy, sw, sh, ox, oy, ow, oh);
-      }
-      ctx.restore();
-      this._drawFrame = this.requestAnimationFrame(draw);
-    };
-    draw();
-
-    const stream = canvas.captureStream(30);
-    for (const track of base.getAudioTracks()) stream.addTrack(track);
-
-    this._ownedStreams.push(base, camera);
-    return stream;
-  }
-
-  async _playVideo(video) {
-    await new Promise((resolve) => {
-      if (video.readyState >= 2) resolve();
-      else video.onloadedmetadata = resolve;
-    });
-    await video.play();
-  }
-
   async _acquireVideoAndSystemAudio(source, systemAudio) {
-    if (source.type === 'camera') {
-      // Record the webcam directly. System audio does not apply.
-      return await this.mediaDevices.getUserMedia({
-        video: {
-          ...(source.deviceId ? { deviceId: { ideal: source.deviceId } } : {}),
-          width: { ideal: 1280 }, height: { ideal: 720 },
-        },
-        audio: false,
-      });
-    }
-
     // Screen or window via desktopCapturer source id.
     const videoMandatory = {
       chromeMediaSource: 'desktop',

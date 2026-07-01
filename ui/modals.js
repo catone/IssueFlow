@@ -1,4 +1,4 @@
-/* MyScreen — modals: source picker, permissions, recovery, saving, saved, toast */
+/* IssueFlow — modals: source picker, permissions, recovery, saving, saved, toast */
 (function () {
   const e = React.createElement;
   const { useState } = React;
@@ -100,10 +100,10 @@
     return e('div', { style: { border: '1px solid var(--line)', borderRadius: 10, overflow: 'hidden', background: 'var(--bg)', margin: '10px 0 2px' } },
       e('div', { style: { fontSize: 11, fontWeight: 600, color: 'var(--muted)', padding: '7px 10px 3px' } }, 'Screen & System Audio Recording'),
       row('Other apps', true, true),
-      row('MyScreen', true, false),
+      row('IssueFlow', true, false),
       e('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderTop: '1px solid var(--line)' } },
         e('div', { style: { width: 18, height: 18, borderRadius: 5, border: '1.5px solid var(--blue)', color: 'var(--blue)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, fontWeight: 700, lineHeight: 1 } }, '+'),
-        e('div', { style: { fontSize: 11.5, color: 'var(--muted)' } }, 'Click + to add MyScreen if it isn’t listed'),
+        e('div', { style: { fontSize: 11.5, color: 'var(--muted)' } }, 'Click + to add IssueFlow if it isn’t listed'),
       ),
     );
   }
@@ -113,9 +113,8 @@
     // Camera and mic first: those are one-click native prompts. Screen
     // recording last, since it ends in the manual Settings step + restart.
     const rows = [
-      { key: 'cam', icon: 'webcam', t: 'Camera', s: 'For the optional camera overlay.', act: 'Enable' },
-      { key: 'mic', icon: 'mic', t: 'Microphone', s: 'To record your voice.', act: 'Enable' },
-      { key: 'screen', icon: 'monitor', t: 'Screen Recording', s: 'So MyScreen can capture your display.', act: 'Open Settings' },
+      { key: 'mic', icon: 'mic', t: 'Microphone', s: 'To record your narration.', act: 'Enable' },
+      { key: 'screen', icon: 'monitor', t: 'Screen Recording', s: 'So IssueFlow can capture your display.', act: 'Open Settings' },
     ];
     const allOk = Object.values(P).every((v) => v === 'ok');
     // Only screen recording is a hard requirement; camera and mic prompt at
@@ -140,8 +139,8 @@
         e('div', { style: { flex: 1, display: 'flex', flexDirection: 'column', gap: 9, minWidth: 0 } },
           e('div', { style: { fontSize: 12, fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.04em' } }, 'One-time setup'),
           step(1, e(React.Fragment, null, 'Click ', e('strong', null, 'Open Settings'), '.')),
-          step(2, e(React.Fragment, null, 'Switch ', e('strong', null, 'MyScreen'), ' on. Not listed? Click ', e('strong', null, '+'), ' and pick it from Applications.')),
-          step(3, e(React.Fragment, null, 'Come back and click ', e('strong', null, 'Restart MyScreen'), '.')),
+          step(2, e(React.Fragment, null, 'Switch ', e('strong', null, 'IssueFlow'), ' on. Not listed? Click ', e('strong', null, '+'), ' and pick it from Applications.')),
+          step(3, e(React.Fragment, null, 'Come back and click ', e('strong', null, 'Restart IssueFlow'), '.')),
         ),
         e('div', { style: { width: 250, flex: '0 0 auto' } }, e(SettingsMock)),
       ),
@@ -153,7 +152,7 @@
             e(Icon, { name: 'shield', size: 20 })),
           e('div', null,
             e('div', { className: 'h' }, 'Let’s get you set up'),
-            e('div', { className: 'sub' }, 'MyScreen needs a few permissions before the first recording.'),
+            e('div', { className: 'sub' }, 'IssueFlow needs a couple of permissions before the first recording.'),
           ),
         ),
         e('div', { className: 'sheet-body' },
@@ -172,13 +171,13 @@
           ),
           screenOk ? e('div', { className: 'banner warn', style: { marginTop: 14 } },
             e(Icon, { name: 'info', size: 16, className: 'ic' }),
-            e('div', null, 'Screen Recording is granted. Restart MyScreen so macOS applies it.'),
+            e('div', null, 'Screen Recording is granted. Restart IssueFlow so macOS applies it.'),
           ) : null,
         ),
         e('div', { className: 'sheet-foot' },
           e('div', { className: 'spacer' }),
           screenOk
-            ? e('button', { className: 'btn btn-blue', style: { height: 40 }, onClick: actions.relaunch }, 'Restart MyScreen')
+            ? e('button', { className: 'btn btn-blue', style: { height: 40 }, onClick: actions.relaunch }, 'Restart IssueFlow')
             : e('button', { className: 'btn btn-soft', style: { height: 40 }, disabled: true }, 'Waiting for Screen Recording…'),
         ),
       ),
@@ -194,7 +193,7 @@
             e(Icon, { name: 'refresh', size: 20 })),
           e('div', null,
             e('div', { className: 'h' }, 'We found an unsaved recording'),
-            e('div', { className: 'sub' }, 'MyScreen closed before this one finished saving. It’s safe.'),
+            e('div', { className: 'sub' }, 'IssueFlow closed before this one finished saving. It’s safe.'),
           ),
         ),
         e('div', { className: 'sheet-body' },
@@ -245,35 +244,9 @@
     );
   }
 
-  function SavedShareBox({ s, actions }) {
-    const [copied, setCopied] = useState(false);
-    if (s.shareState === 'none') return null;
-    if (s.shareState === 'uploading') {
-      return e('div', { className: 'share-box' },
-        e(Icon, { name: 'link', size: 15, style: { color: 'var(--muted)', flex: '0 0 auto' } }),
-        e('span', { className: 'url' }, 'Uploading to Dropbox… ' + Math.round(s.shareProgress) + '%'),
-      );
-    }
-    if (s.shareState === 'error') {
-      return e('div', { className: 'share-box' },
-        e(Icon, { name: 'alert', size: 15, style: { color: 'var(--orange)', flex: '0 0 auto' } }),
-        e('span', { className: 'url' }, 'Upload failed — the file is saved locally.'),
-        e('button', { className: 'share-copy', onClick: actions.retryShare }, 'Retry'),
-      );
-    }
-    return e('div', { className: 'share-box' },
-      e(Icon, { name: 'link', size: 15, style: { color: 'var(--muted)', flex: '0 0 auto' } }),
-      e('span', { className: 'url' }, s.shareUrl),
-      e('button', {
-        className: 'share-copy' + (copied ? ' done' : ''),
-        onClick: async () => { if (await actions.copyShareUrl()) { setCopied(true); setTimeout(() => setCopied(false), 1800); } },
-      }, copied ? 'Copied!' : 'Copy link'),
-    );
-  }
-
   function Saved({ s, actions }) {
     return e('div', { className: 'scrim' },
-      e('div', { className: 'sheet sm', style: { maxWidth: 520 } },
+      e('div', { className: 'sheet sm', style: { maxWidth: 760 } },
         e('div', { className: 'sheet-head' },
           e('div', { style: { width: 40, height: 40, borderRadius: 10, background: 'var(--green-soft)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--green)', flex: '0 0 auto' } },
             e(Icon, { name: 'check', size: 22, strokeWidth: 2.4 })),
@@ -288,13 +261,13 @@
               e('div', { className: 'play' }, e('div', { className: 'pc' }, e(Icon, { name: 'play', size: 20, fill: 'currentColor' }))),
             ),
             e('div', { className: 'saved-name' }, s.lastFileName || ''),
-            e(SavedShareBox, { s, actions }),
           ),
         ),
         e('div', { className: 'sheet-foot' },
           e('button', { className: 'btn btn-soft', style: { height: 40 }, onClick: actions.reveal }, e(Icon, { name: 'folder', size: 16 }), 'Reveal in Finder'),
-          e('div', { className: 'spacer' }),
+          e('button', { className: 'btn btn-soft', style: { height: 40 }, onClick: actions.createTicket, title: 'Draft a Linear ticket from this recording' }, e(Icon, { name: 'sparkle', size: 16 }), 'Create ticket'),
           e('button', { className: 'btn btn-soft', style: { height: 40 }, onClick: actions.recordAgain }, 'Record again'),
+          e('div', { className: 'spacer' }),
           e('button', { className: 'btn btn-blue', style: { height: 40 }, onClick: actions.doneSaved }, 'Done'),
         ),
       ),

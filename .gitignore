@@ -1,6 +1,9 @@
 # Dependencies
 node_modules/
 
+# Bundled whisper.cpp CLI + model (built/fetched by scripts/setup-whisper.sh)
+vendor/whisper/
+
 # Build output
 dist/
 *.app/
@@ -18,4 +21,7 @@ out/
 .vscode/
 *.code-workspace
 build/
-.claude/settings.local.json
+.claude/
+
+# Inherited private development notes from the upstream fork — not part of IssueFlow
+docs/
